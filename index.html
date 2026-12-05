@@ -1124,13 +1124,25 @@ table{max-width:100%;}
     };
   }
   function userToRow(u){
-    return {
-      uid: u.uid || null, username: u.username, role: u.role || 'anggota',
-      nama: u.nama || null, nip: u.nip || null,
-      joined: u.joined || null, anggota_id: u.anggotaId || null, foto: u.foto || null,
-      email: u.authEmail || null, angkatan: u.angkatan != null ? u.angkatan : null,
-      krida: u.krida || null, jabatan: u.jabatan || null
+    // Kirim hanya kolom yang memang ada pada objek sumber. Sebelumnya,
+    // properti yang tidak disertakan form ikut dikirim sebagai NULL sehingga
+    // UPDATE dapat mengosongkan nama, NIP, relasi anggota, dan data akun lain.
+    const row = { username: String(u.username || '').trim() };
+    const map = {
+      uid:'uid', role:'role', nama:'nama', nip:'nip', joined:'joined',
+      anggotaId:'anggota_id', foto:'foto', authEmail:'email',
+      angkatan:'angkatan', krida:'krida', jabatan:'jabatan',
+      jabatanTambahan:'jabatan_tambahan', jenisKelamin:'jenis_kelamin',
+      telepon:'telepon', alamat:'alamat', agama:'agama',
+      statusAktif:'status_aktif', masaBerlaku:'masa_berlaku',
+      nomorSk:'nomor_sk', tandaTangan:'tanda_tangan'
     };
+    for(const [source, target] of Object.entries(map)){
+      if(Object.prototype.hasOwnProperty.call(u, source) && u[source] !== undefined){
+        row[target] = u[source];
+      }
+    }
+    return row;
   }
   async function usersUpsertAll(users){
     const rows = (users||[]).map(userToRow);
@@ -1595,44 +1607,29 @@ async function loadAll(){
   // Ambil data secara paralel agar layar login tidak menunggu 21
   // permintaan Supabase berjalan satu per satu. Setiap kunci tetap
   // ditangani sendiri; kegagalan satu data tidak menggagalkan data lain.
+  const gagalBaca = [];
   const hasilPemuatan = await Promise.all([
     ...blobKeys.map(async k => {
       try { return [k, await window.FB.appDataGet(k)]; }
-      catch(e) { console.warn('Data belum berhasil dimuat:', k, e); return [k, null]; }
+      catch(e) { gagalBaca.push(k); console.warn('Data belum berhasil dimuat:', k, e); return [k, null]; }
     }),
     (async () => {
       try { return ['users', await window.FB.usersSelectAll()]; }
-      catch(e) { console.warn('Data users belum berhasil dimuat:', e); return ['users', null]; }
+      catch(e) { gagalBaca.push('users'); console.warn('Data users belum berhasil dimuat:', e); return ['users', null]; }
     })()
   ]);
   for(const [k, nilai] of hasilPemuatan) DB[k] = nilai;
   let needsSeed = false;
-  let usersJustSeeded = false;
-  // PENTING — anti akun/profil hilang:
-  // Tabel "users" bisa saja tampak kosong dari sesi anonim (belum login)
-  // BUKAN karena database benar-benar kosong, melainkan karena kebijakan
-  // keamanan (RLS) di Supabase memang tidak mengizinkan sesi anonim
-  // membaca tabel users. Jika kita langsung menganggap ini "instalasi baru"
-  // dan membuat ulang akun contoh (admin/pirsan), maka nanti saat pengguna
-  // itu login, sistem akan memakai profil CONTOH KOSONG ini alih-alih
-  // profil ASLI yang sudah pernah dipakai — sehingga terkesan "hilang".
-  // Maka: HANYA anggap ini instalasi baru yang sah jika data lain yang
-  // memang bisa dibaca publik (anggota, berita) JUGA masih kosong.
-  const anggotaKosong = !DB.anggota || !DB.anggota.length;
-  const beritaKosong = !DB.berita || !DB.berita.length;
-  const benarBenarInstalasiBaru = anggotaKosong && beritaKosong;
-  if((!DB.users || !DB.users.length) && benarBenarInstalasiBaru){
-    DB.users = seedUsers(); needsSeed = true; usersJustSeeded = true;
-  } else if(!DB.users || !DB.users.length){
-    // Kemungkinan besar hanya dibatasi RLS pra-login — JANGAN timpa dengan
-    // akun contoh. Biarkan array kosong; doLogin() akan mengambil ulang
-    // profil langsung dari server setelah autentikasi berhasil.
-    DB.users = DB.users || [];
-  }
-  if(!DB.anggota || !DB.anggota.length){ DB.anggota = seedAnggota(); needsSeed = true; }
-  if(!DB.berita || !DB.berita.length){ DB.berita = seedBerita(); needsSeed = true; }
-  if(!DB.galeri || !DB.galeri.length){ DB.galeri = seedGaleri(); needsSeed = true; }
-  if(!DB.jadwal || !DB.jadwal.length){ DB.jadwal = seedJadwal(); needsSeed = true; }
+  // PENTING: jangan pernah membuat ulang akun contoh secara otomatis.
+  // Hasil SELECT kosong atau gagal bukan bukti bahwa akun lama sudah hilang.
+  // Daftar akun hanya berasal dari tabel public.users di Supabase.
+  // Jika RLS membatasi pembacaan sebelum login, doLogin() akan membaca ulang
+  // profil setelah autentikasi berhasil.
+  DB.users = Array.isArray(DB.users) ? DB.users : [];
+  if(DB.anggota == null && gagalBaca.length===0){ DB.anggota = seedAnggota(); needsSeed = true; }
+  if(DB.berita == null && gagalBaca.length===0){ DB.berita = seedBerita(); needsSeed = true; }
+  if(DB.galeri == null && gagalBaca.length===0){ DB.galeri = seedGaleri(); needsSeed = true; }
+  if(DB.jadwal == null && gagalBaca.length===0){ DB.jadwal = seedJadwal(); needsSeed = true; }
   if(!DB.chat){ DB.chat = []; needsSeed = true; }
   if(!DB.absensi){ DB.absensi = []; needsSeed = true; }
   if(!DB.absensiSampah){ DB.absensiSampah = []; needsSeed = true; }
@@ -1660,7 +1657,7 @@ async function loadAll(){
   if(!DB.pengajuan){ DB.pengajuan = []; needsSeed = true; }
   if(!DB.galeriAnggota){ DB.galeriAnggota = []; needsSeed = true; }
   if(!DB.voicemail){ DB.voicemail = []; needsSeed = true; }
-  if(!DB.walkieChannels || !DB.walkieChannels.length){
+  if(DB.walkieChannels == null && gagalBaca.length===0){
     DB.walkieChannels = [{id:'utama', nama:'Semua Anggota', kode:null, tetap:true, dibuatOleh:'system', anggotaDiizinkan:'semua'}];
     needsSeed = true;
   }
@@ -1676,8 +1673,17 @@ async function loadAll(){
   // Kesalahan simpan tidak menghentikan proses boot aplikasi.
   try{ await prosesKenaikanKelasTahunan(); }
   catch(e){ console.error('Kenaikan kelas tahunan belum berhasil disimpan:',e); }
-  if(usersJustSeeded){ await ensureSeedAuthAccounts(); }
-  if(needsSeed){ await saveAllSeeded(); }
+  // Jangan menulis data contoh/default ke server jika ada query yang gagal.
+  // Kegagalan koneksi/RLS tidak boleh dianggap sebagai instalasi baru.
+  if(needsSeed && gagalBaca.length===0){ await saveAllSeeded(); }
+  else if(gagalBaca.length){ console.warn('Penyimpanan seed dilewati karena pembacaan Supabase gagal:', gagalBaca); }
+  // Normalisasi hasil gagal baca untuk mencegah error iterasi; nilai kosong
+  // ini hanya di memori dan TIDAK disimpan kembali ke server.
+  if(!Array.isArray(DB.anggota)) DB.anggota=[];
+  if(!Array.isArray(DB.berita)) DB.berita=[];
+  if(!Array.isArray(DB.galeri)) DB.galeri=[];
+  if(!Array.isArray(DB.jadwal)) DB.jadwal=[];
+  if(!Array.isArray(DB.walkieChannels)) DB.walkieChannels=[];
   // Pulihkan daftar anggota dari sumber akun yang sudah ada.
   // Tabel app_data.anggota hanya berisi profil rinci; tabel users berisi
   // akun anggota. Gabungkan berdasarkan anggota_id agar akun yang sudah
@@ -2179,7 +2185,6 @@ function buildDrawer(){
     ['admin-pengaturan','⚙️','Pengaturan Sistem'],
     ['admin-persetujuan-pengeluaran','💸','Persetujuan Pengeluaran'],
     ['admin-absen','🗓️','Kelola Absensi'],
-    ['rekap-anggota','📊','Rekapitulasi Anggota'],
     ['keuangan-sampah','🗑️','Sampah / Riwayat Terhapus'],
     ['cari-alamat','📍','Cari Alamat'],
   ];
@@ -2191,6 +2196,7 @@ function buildDrawer(){
     ['admin-ekta','🎫','Kelola e-KTA'],
     ['admin-pengajuan','📥','Pengajuan Bergabung'],
     ['admin-walkie','📻','Pengaturan Walkie-Talkie'],
+    ['rekap-anggota','📊','Rekapitulasi Anggota'],
   ];
   // Menu khusus jabatan Bendahara & Sekretaris (role tetap "anggota").
   const bendaharaNav = [
